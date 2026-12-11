@@ -14,7 +14,7 @@ The board has no audio output: the music plays on another Spotify device (PC, ph
 - **Liked Songs**: a ♥ next to the current track and on every track in lists adds it to, or removes it from, your Liked Songs.
 - **Library**: opens on **Recenti**, laid out like the top of the Spotify home: eight shortcuts to what you play most these days, then **Ascoltati di recente** (albums, playlists, artists and Liked Songs you played, even if they are not saved, with the time of the last play), **I più ascoltati nell'ultimo mese** (by listening time) and the tracks. It comes from a listening history Desk Player keeps on the board (see [Listening history](#listening-history)). Then saved albums, followed artists, playlists and liked songs (loaded 100 at a time, then 50 more each time you reach the bottom).
 - **Playlist folders**: touch and hold a playlist to move it into a folder, or to create a new one. Touch and hold a folder to rename or delete it. Folders are kept on the board only: the Spotify Web API does not expose the folders of your Spotify library. Playlists outside folders are grouped into your own, followed and made by Spotify.
-- **Search** for tracks, artists, albums and your own playlists. The Artisti, Album, Brani and Playlist chips show only one kind of result; tap the chip again to see them all.
+- **Search** for tracks, artists, albums and your own playlists. Results show one kind at a time: Artisti (first), Album, Brani or Playlist.
 - **Queue**, with add (+) and remove (−).
 - **Devices**: move playback to another device.
 - **Artist pages**: releases with Album / Singles / EP filters.
@@ -23,7 +23,7 @@ The board has no audio output: the music plays on another Spotify device (PC, ph
 - **Refresh**: the ⟳ button at the top reloads the current page from Spotify.
 - **List or card view**, chosen in the ⚙ settings. Albums, playlists and the queue always use the list.
 - **Settings** (⚙ in the top bar): list or card view, the installed version, the update check and sign-out.
-- **Accent colour** taken from the album cover, always readable on the dark background. Blues and purples are as bright as other colours. Faded covers give a faded colour. Skin tones give way to another colour of the cover.
+- **Accent colour** taken from the album cover, always readable on the dark background. Until there is a cover, the app stays black and white. Blues and purples are as bright as other colours. Faded covers give a faded colour. Skin tones give way to another colour of the cover.
 - **Covers** are shown whole, with slightly rounded corners and nothing on top of them. In card view a sharp 300 px image replaces the small preview as soon as it loads.
 - Built for touch: no tooltips, no dashed focus rings, works with the onboard on-screen keyboard.
 - The 🏠 button minimises Desk Player and shows whatever is behind it.
