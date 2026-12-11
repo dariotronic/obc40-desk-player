@@ -2,6 +2,18 @@
 
 All notable changes to obc40-desk-player. Versions follow [semantic versioning](https://semver.org/).
 
+## 0.1.2
+
+- The last track stays on screen. After a while without music, Spotify closes the session and Desk Player used to show "Niente in riproduzione". Now it keeps showing the last track and the last device, also after a restart, and ▶ resumes it. Previous, next, shuffle, repeat and seeking come back when playback starts again.
+- **Search**: Artisti, Album, Brani and Playlist chips at the top show only one kind of result. Tap the chip again to see them all. Search now waits 0.7 s after the last letter instead of searching at every letter.
+- **Accent colour**:
+  - blues and purples are as bright as reds and yellows, instead of looking darker;
+  - a faded cover (beige, sand) gives a faded colour instead of a bright orange;
+  - in photos of people, skin tones give way to another colour of the cover when there is one;
+  - when no colour stands out, the most widespread one is used instead of a random one.
+- Fixed: Liked Songs could load the same tracks twice, and keep asking Spotify for an empty page, when some liked tracks are no longer available.
+- Fixed: when Spotify keeps answering 401, the token is refreshed at most once a minute.
+
 ## 0.1.1
 
 - Fixed: 0.1.0 could make far too many requests to Spotify, and Spotify could then block the app for many hours.

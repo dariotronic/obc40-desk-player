@@ -10,11 +10,11 @@ The board has no audio output: the music plays on another Spotify device (PC, ph
 
 ## Features
 
-- **Now playing**: cover, title, artist (tap the artist to open their page), seek bar, play/pause, previous/next, shuffle, repeat, volume and current device. A ⛶ button opens a fullscreen view.
+- **Now playing**: cover, title, artist (tap the artist to open their page), seek bar, play/pause, previous/next, shuffle, repeat, volume and current device. A ⛶ button opens a fullscreen view. The last track stays on screen when the music has been stopped for a while and Spotify closes the session, also after a restart: ▶ resumes it on the last device.
 - **Liked Songs**: a ♥ next to the current track and on every track in lists adds it to, or removes it from, your Liked Songs.
 - **Library**: opens on **Recenti**, laid out like the top of the Spotify home: eight shortcuts to what you play most these days, then **Ascoltati di recente** (albums, playlists, artists and Liked Songs you played, even if they are not saved, with the time of the last play), **I più ascoltati nell'ultimo mese** (by listening time) and the tracks. It comes from a listening history Desk Player keeps on the board (see [Listening history](#listening-history)). Then saved albums, followed artists, playlists and liked songs (loaded 100 at a time, then 50 more each time you reach the bottom).
 - **Playlist folders**: touch and hold a playlist to move it into a folder, or to create a new one. Touch and hold a folder to rename or delete it. Folders are kept on the board only: the Spotify Web API does not expose the folders of your Spotify library. Playlists outside folders are grouped into your own, followed and made by Spotify.
-- **Search** for tracks, artists, albums and your own playlists.
+- **Search** for tracks, artists, albums and your own playlists. The Artisti, Album, Brani and Playlist chips show only one kind of result; tap the chip again to see them all.
 - **Queue**, with add (+) and remove (−).
 - **Devices**: move playback to another device.
 - **Artist pages**: releases with Album / Singles / EP filters.
@@ -23,7 +23,7 @@ The board has no audio output: the music plays on another Spotify device (PC, ph
 - **Refresh**: the ⟳ button at the top reloads the current page from Spotify.
 - **List or card view**, chosen in the ⚙ settings. Albums, playlists and the queue always use the list.
 - **Settings** (⚙ in the top bar): list or card view, the installed version, the update check and sign-out.
-- **Accent colour** taken from the album cover, always readable on the dark background.
+- **Accent colour** taken from the album cover, always readable on the dark background. Blues and purples are as bright as other colours. Faded covers give a faded colour. Skin tones give way to another colour of the cover.
 - **Covers** are shown whole, with slightly rounded corners and nothing on top of them. In card view a sharp 300 px image replaces the small preview as soon as it loads.
 - Built for touch: no tooltips, no dashed focus rings, works with the onboard on-screen keyboard.
 - The 🏠 button minimises Desk Player and shows whatever is behind it.
@@ -148,10 +148,16 @@ The `dev/` helpers:
 - `env.sh` attaches an SSH shell to the graphical session.
 - `dpnav.sh <section>` opens a section through D-Bus and takes a screenshot; `dpcall.sh <action>` does the same without the screenshot.
 - `uitool.py tap X Y` simulates taps; `uitool.py hold X Y` simulates a touch and hold.
+- `accent_sheet.py` runs on the PC, not on the board, and needs Pillow. It draws the accent colour for the covers in a `history.json` copied from the board. With `--base main` it also draws the colours of another version, so you can compare before and after a change to `cover_accent_info`:
+  ```sh
+  scp <user>@<board>:.config/desk-player/history.json .
+  python dev/accent_sheet.py history.json accent.png --base main
+  ```
 
 The D-Bus actions are:
 - the sections `library`, `search`, `queue`, `devices`, `liked`, `recent`;
 - `full`, `open:<playlist|album|artist>:<id>`, `current-artist`, `sort-dialog`, `liked-more`, `focus-info`;
+- `type:<text>`: types into the search bar, one letter every 200 ms;
 - `accent:<cover-url|default|fade-on|fade-off|bench>`;
 - `check-updates`, as a separate action.
 
