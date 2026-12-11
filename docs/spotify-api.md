@@ -24,10 +24,15 @@ Rules for anyone changing how Desk Player talks to Spotify, people and coding as
 - On HTTP 429, wait for the number of seconds in `Retry-After`. If the header is missing, back off exponentially with jitter (1, 2, 4 … up to 60 s). `Spotify.call` does this; while it waits, every call fails at once with no network request.
 - Never retry in a tight loop. Polling must stay adaptive: 2 s while playing, 5 s when paused, 15 s after 10 minutes idle, and none while the window is minimised or the app is rate limited.
 - Do not fetch the same data twice for one screen: share results (see `recent_items`).
+- Anything that runs on its own (player polling, page rebuilds, scrolling) must remember failures. A request that failed must not be sent again on the next poll. In 0.1.0 a playlist name that returned 404 was asked for every 2 s, and Spotify blocked the app for 22 hours. Examples: `_ctx_fail` (a context that fails waits 6 hours), `like_fail` (the ♥ state waits 5 minutes), and Liked Songs paging, which stops on an empty page.
+- Paging moves on by the items Spotify returned, not by the items kept after filtering.
+- Lookups that are not needed for the screen to work have their own budget: names and covers for the history get at most 10 requests a minute.
+- Safety limit: `Spotify.call` sends at most 120 requests a minute. Above that it stops as if it had received a 429 and says so. Normal use stays far below that.
+- Requests that follow typing wait until typing stops: search starts 0.7 s after the last letter.
 
 ## Errors
 
-- 401: refresh the token once and retry. If it fails again, the user has to sign in again.
+- 401: refresh the token once and retry. If it fails again, the user has to sign in again. A token refreshed less than a minute ago is not refreshed again.
 - 403, 404, 400: show Spotify's `error.message`, or a clearer Italian text for known cases (`NO_ACTIVE_DEVICE`, `PREMIUM_REQUIRED`, playlists of other users).
 - 429: one message per wait, not one per tap.
 

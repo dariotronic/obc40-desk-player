@@ -105,6 +105,7 @@ class Auth:
         self.lock = threading.Lock()
         self.pending = None  # (verifier, state)
         self.on_login = on_login
+        self.refreshed_at = 0  # ultimo rinnovo del token
 
     @property
     def logged_in(self):
@@ -148,6 +149,7 @@ class Auth:
             raise RuntimeError(f"Token {e.code}: {body}") from None
         self.data["access_token"] = j["access_token"]
         self.data["expires_at"] = time.time() + j.get("expires_in", 3600) - 60
+        self.refreshed_at = time.time()
         if j.get("refresh_token"):
             self.data["refresh_token"] = j["refresh_token"]
         if j.get("scope") is not None:
@@ -156,7 +158,10 @@ class Auth:
 
     def token(self, force=False):
         with self.lock:
-            if not force and self.data.get("access_token") and time.time() < self.data.get("expires_at", 0):
+            valid = self.data.get("access_token") and time.time() < self.data.get("expires_at", 0)
+            # un 401 con un token rinnovato da meno di un minuto non dipende dal token: non lo si
+            # rinnova di nuovo a ogni richiesta
+            if valid and (not force or time.time() - self.refreshed_at < 60):
                 return self.data["access_token"]
             if not self.logged_in:
                 raise NotLoggedIn()
@@ -483,15 +488,21 @@ class Spotify:
         return out
 
     def liked_page(self, offset, limit=50):
-        """Una pagina di "Brani che ti piacciono" (ordine Spotify: aggiunti più di recente prima)."""
+        """Una pagina di "Brani che ti piacciono" (ordine Spotify: aggiunti più di recente prima).
+
+        Dà (brani, totale, elementi letti). Gli elementi letti contano anche quelli scartati (brani non
+        più disponibili): sono loro a far avanzare l'offset, non i brani mostrati."""
         j = self.call("GET", f"me/tracks?limit={limit}&offset={offset}") or {}
+        items = j.get("items") or []
         out = []
-        for x in j.get("items", []):
+        for x in items:
             t = parse_track(x.get("track"))
             if t:
                 t["added"] = (lambda v: "" if not v or v.startswith("1970") else v)(x.get("added_at"))
                 out.append(t)
-        return out, j.get("total") or 0
+        # pagina vuota: la lista finisce qui, anche se il totale di Spotify dice di più
+        total = (j.get("total") or 0) if items else offset
+        return out, total, len(items)
 
     def recent_items(self, max_age=120):
         """Gli ultimi 50 ascolti: una sola lettura, riusata per max_age secondi."""
@@ -1134,6 +1145,9 @@ def _contrast(a, b):
 
 
 ACCENT_SILVER = (0xd8, 0xda, 0xde)   # copertine neutre (bianco e nero puro)
+ACCENT_SKIN = (0.02, 0.11)           # tinte HLS della pelle (~7°–40°)
+ACCENT_SKIN_SAT = 0.55               # sopra questa saturazione è un arancio vero, non pelle
+ACCENT_SKIN_BINS = tuple(range(0, 5)) + (35,)   # fasce di 10° escluse cercando un'alternativa
 
 
 def _readable(h, l, s):
@@ -1145,7 +1159,67 @@ def _readable(h, l, s):
         if _contrast(out, ACCENT_BG) >= ACCENT_MIN_CONTRAST:
             break
         l += 0.02
-    return out
+    return _lift(out)
+
+
+# OKLab (Björn Ottosson): luminosità e croma come li percepisce l'occhio, a differenza di HLS
+def _oklab(rgb):
+    def lin(c):
+        c /= 255
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (lin(c) for c in rgb)
+    l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b) ** (1 / 3)
+    m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b) ** (1 / 3)
+    s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b) ** (1 / 3)
+    return (0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+            1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+            0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s)
+
+
+def _oklab_linear(L, a, b):
+    l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3
+    m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3
+    s = (L - 0.0894841775 * a - 1.2914855480 * b) ** 3
+    return (4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+            -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+            -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s)
+
+
+def _oklch_rgb(L, C, h):
+    """Colore OKLCH in RGB; fuori gamut si riduce il croma, la tinta resta quella."""
+    import math
+    ca, sa = math.cos(h), math.sin(h)
+
+    def ok(c):
+        return all(-1e-4 <= v <= 1 + 1e-4 for v in _oklab_linear(L, c * ca, c * sa))
+    if not ok(C):
+        lo, hi = 0.0, C
+        for _ in range(18):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if ok(mid) else (lo, mid)
+        C = lo
+
+    def srgb(v):
+        v = min(max(v, 0.0), 1.0)
+        return round((v * 12.92 if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055) * 255)
+    return tuple(srgb(v) for v in _oklab_linear(L, C * ca, C * sa))
+
+
+ACCENT_MIN_L = 0.68                # luminosità percepita minima per blu e viola
+ACCENT_DIM_HUES = (3.6, 5.6)       # tinte OKLCH (radianti, ~205°–320°) che HLS lascia troppo scure
+
+
+def _lift(rgb):
+    """A: blu e viola, a parità di contrasto, sembrano più scuri di rossi e gialli; li si schiarisce
+    in OKLCH fino a ACCENT_MIN_L, mantenendo tinta e croma (non diventano pastello)."""
+    import math
+    if rgb is None:
+        return rgb
+    L, a, b = _oklab(rgb)
+    h = math.atan2(b, a) % (2 * math.pi)
+    if L >= ACCENT_MIN_L or not ACCENT_DIM_HUES[0] <= h <= ACCENT_DIM_HUES[1]:
+        return rgb
+    return _oklch_rgb(ACCENT_MIN_L, math.hypot(a, b), h)
 
 
 def cover_accent_info(pb):
@@ -1153,13 +1227,16 @@ def cover_accent_info(pb):
 
     1. vivace: riduce l'immagine a 24×24, raggruppa i pixel per tonalità pesandoli per
        saturazione × luminosità (vince il colore deciso, non il fondo) e prende il gruppo più forte
-       con i due vicini.
+       con i due vicini. La pelle cede il posto a un'altra tinta presente; solo i colori già
+       decisi vengono ravvivati.
     2. tenue: se i colori decisi sono troppo pochi, cerca la tinta di fondo (seppia, fredda,
        pastello) e ne fa un colore smorzato, tanto più deciso quanto più la copertina è tinta.
-       mista: come tenue, ma ci sono più tinte e nessuna prevale; se ne sceglie una a caso,
-       sempre la stessa per la stessa copertina.
+       mista: come tenue, ma nessuna tinta prevale; si usa la più estesa.
     3. argento: copertina davvero neutra (saturazione media sotto il 2%).
-    In tutti i casi il colore è reso leggibile sullo sfondo scuro.
+    In tutti i casi il colore è reso leggibile sullo sfondo scuro, e blu e viola sono schiariti
+    fino a una luminosità percepita minima (vedi _lift).
+
+    Per confrontare le modifiche sulle copertine vere: dev/accent_sheet.py.
     """
     import colorsys
     import math
@@ -1186,37 +1263,38 @@ def cover_accent_info(pb):
             bins[k] += w
             sums[k][0] += r * w; sums[k][1] += g * w; sums[k][2] += b * w
 
-    def strongest(bb):
-        best = max(range(36), key=lambda k: bb[k - 1] + bb[k] + bb[(k + 1) % 36])
+    def strongest(bb, skip=()):
+        best = max((k for k in range(36) if k not in skip),
+                   key=lambda k: bb[k - 1] + bb[k] + bb[(k + 1) % 36])
         return (best - 1, best, (best + 1) % 36)
+
+    def mean_hls(group):
+        w = sum(bins[k] for k in group)
+        return colorsys.rgb_to_hls(*[sum(sums[k][c] for k in group) / w / 255 for c in range(3)])
 
     group = strongest(bins)
     weight = sum(bins[k] for k in group)
     if weight >= 3.0:  # almeno una decina di pixel pieni di colore
-        rgb = [sum(sums[k][c] for k in group) / weight / 255 for c in range(3)]
-        h, l, s = colorsys.rgb_to_hls(*rgb)
-        return _readable(h, min(max(l, 0.45), 0.7), max(s, 0.6)), "vivace"
-    # tinta di fondo (seppia, fredda, pastello): la tinta prevalente deve essere almeno il 40%
-    # di tutta la "colorazione", altrimenti sono solo disturbi sparsi
+        h, l, s = mean_hls(group)
+        # C: la pelle (arancio-rosato poco saturo) vince spesso nelle foto di persone; se c'è un'altra
+        # tinta con almeno il 40% del suo peso, si usa quella
+        if ACCENT_SKIN[0] <= h <= ACCENT_SKIN[1] and s < ACCENT_SKIN_SAT:
+            alt = strongest(bins, skip=ACCENT_SKIN_BINS)
+            aw = sum(bins[k] for k in alt)
+            if aw >= 3.0 and aw >= 0.4 * weight:
+                h, l, s = mean_hls(alt)
+        # B: si ravviva solo un colore già deciso; uno smorto (beige, sabbia) resta smorto, un po' più vivo
+        s = max(s, 0.6) if s >= 0.35 else s * 0.6 / 0.35
+        return _readable(h, min(max(l, 0.45), 0.7), s), "vivace"
+    # tinta di fondo (seppia, fredda, pastello)
     mean_s = sat_sum / lit if lit else 0.0
     if mean_s < 0.02:
         return ACCENT_SILVER, "argento"
     total = sum(tbins)
     group = strongest(tbins)
-    tier = "tenue"
-    if sum(tbins[k] for k in group) / total < 0.4:
-        # più tinte, nessuna prevalente: se ne sceglie una a caso tra i picchi che pesano almeno
-        # il 15%, ma sempre la stessa per la stessa copertina (il caso dipende dai pixel)
-        import random
-        import zlib
-        peaks = []
-        for k in range(36):
-            g = (k - 1, k, (k + 1) % 36)
-            if tbins[k] > tbins[k - 1] and tbins[k] >= tbins[(k + 1) % 36] \
-                    and sum(tbins[j] for j in g) / total >= 0.15:
-                peaks.append(g)
-        group = random.Random(zlib.crc32(bytes(px))).choice(peaks or [group])
-        tier = "mista"
+    # E: se nessuna tinta prevale (sotto il 40% della colorazione) si usa comunque la più estesa,
+    # non una a caso
+    tier = "tenue" if sum(tbins[k] for k in group) / total >= 0.4 else "mista"
     h = (math.atan2(sum(ty[k] for k in group), sum(tx[k] for k in group)) / (2 * math.pi)) % 1.0
     # più la copertina è tinta, più il colore è deciso (da ~0,2 a ~0,41 di saturazione)
     return _readable(h, 0.62, 0.15 + min(mean_s, 0.12) * 2.2), tier
@@ -1660,7 +1738,8 @@ class NowPlayingView:
         if d and d["volume"] is not None and pending_vol is None:
             self.volume.set_value(d["volume"])
         self.volume.set_sensitive(bool(d and d["supports_volume"] and d["volume"] is not None))
-        self.l_device.set_text(f"Su: {d['name']}" if d else "")
+        last_dev = p.get("last_device_name") if p else None
+        self.l_device.set_text(f"Su: {d['name']}" if d else (f"Ultimo: {last_dev}" if last_dev else ""))
         if not t:
             self.set_position(0, 0)
         self.set_liked(liked)
@@ -1669,11 +1748,14 @@ class NowPlayingView:
         playing = bool(p and p["playing"])
         # senza player restano attivi: Play riprende sull'ultimo dispositivo usato
         self.b_play.set_sensitive(("pausing" if playing else "resuming") not in no)
-        self.b_prev.set_sensitive("skipping_prev" not in no)
-        self.b_next.set_sensitive("skipping_next" not in no)
-        self.b_shuffle.set_sensitive("toggling_shuffle" not in no)
-        self.b_repeat.set_sensitive(not {"toggling_repeat_context", "toggling_repeat_track"} <= no)
-        self.progress.set_sensitive(bool(t) and "seeking" not in no)
+        # ultimo brano mostrato dopo la fine della sessione Spotify: solo Play (riprende), il resto
+        # risponderebbe "nessun dispositivo attivo"
+        live = not (p and p.get("stale") and not p.get("device"))
+        self.b_prev.set_sensitive(live and "skipping_prev" not in no)
+        self.b_next.set_sensitive(live and "skipping_next" not in no)
+        self.b_shuffle.set_sensitive(live and "toggling_shuffle" not in no)
+        self.b_repeat.set_sensitive(live and not {"toggling_repeat_context", "toggling_repeat_track"} <= no)
+        self.progress.set_sensitive(live and bool(t) and "seeking" not in no)
 
     def set_liked(self, liked):
         """liked: True/False, oppure None se il cuore non va mostrato (episodio, scope mancante…)."""
@@ -1745,7 +1827,8 @@ class DeskPlayer(Gtk.ApplicationWindow):
         self.header_image = None
         self.liked_state = None
         self.artist_filter = "all"
-        self.player = None
+        self.player = self.load_last_player()
+        self.last_from_history = False
         self.saved = {}          # URI del brano -> nei Preferiti? (solo in memoria, per la sessione)
         self.like_fail = {}      # URI del brano -> istante dell'ultima lettura del ♥ fallita
         self.like_buttons = []   # (URI, pulsante) dei cuori nella pagina corrente
@@ -1756,6 +1839,7 @@ class DeskPlayer(Gtk.ApplicationWindow):
         self.stack = [("library",)]
         self.lib_tab = "recent"  # all'avvio si vedono gli ascolti recenti
         self.search_text = ""
+        self.search_filter = None  # None: tutti i risultati; altrimenti una chiave di SEARCH_FILTERS
         self.cache = {}
         self.token = 0
         self.track_labels = []
@@ -1781,6 +1865,8 @@ class DeskPlayer(Gtk.ApplicationWindow):
         self.np_full = NowPlayingView(self, full=True)
         self.views.add_named(self.np_full.root, "full")
         self.panels = [self.np_side, self.np_full]
+        if self.player:
+            self.update_player_ui(track_changed=True)  # l'ultimo brano, finché Spotify non risponde
 
         self.connect("window-state-event", self.on_window_state)
         self.touch_focus = TouchFocus(self)
@@ -1980,6 +2066,19 @@ class DeskPlayer(Gtk.ApplicationWindow):
 
         def fetch():
             p = self.api.player()
+            if not p and not self.player and not self.last_from_history:
+                # sessione Spotify chiusa e nessun ultimo brano salvato (primo avvio): si prende
+                # l'ultimo ascolto, una volta sola per sessione
+                self.last_from_history = True
+                try:
+                    x = (self.api.recent_items() or [None])[0] or {}
+                    t = parse_track(x.get("track"))
+                    if t:
+                        p = {"playing": False, "stale": True, "track": t, "progress": 0, "fetched": time.time(),
+                             "context": (x.get("context") or {}).get("uri"), "shuffle": False, "repeat": "off",
+                             "device": None, "disallows": set()}
+                except ApiError:
+                    pass
             uri = p["track"]["uri"] if p and p["track"] else None
             liked = None
             # lo stato del cuore si rilegge a ogni cambio di brano (può cambiare da un altro dispositivo)
@@ -2011,6 +2110,8 @@ class DeskPlayer(Gtk.ApplicationWindow):
                 return False
             old_uri = self.player["track"]["uri"] if self.player and self.player["track"] else None
             old_ctx = self.player.get("context") if self.player else None
+            p = self.keep_last(p)
+            self.save_last_player(p)
             self.player = p
             # cambiato l'album o la playlist in riproduzione: la scheda Recenti lo mette in cima
             if (p and p["track"] and p.get("context") != old_ctx and old_ctx is not None
@@ -2034,6 +2135,52 @@ class DeskPlayer(Gtk.ApplicationWindow):
             return False
         self.bg(fetch, done, lambda e: False)
         return False
+
+    def keep_last(self, p):
+        """Dopo un po' di pausa Spotify chiude la sessione e il player risulta vuoto: si continua a
+        mostrare l'ultimo brano, fermo ("stale"). Play lo riprende sull'ultimo dispositivo usato."""
+        if p and p["track"]:
+            return p
+        old = self.player
+        if not old or not old["track"]:
+            return p
+        ghost = dict(old, playing=False, stale=True, fetched=time.time(), disallows=set(),
+                     progress=self.position())
+        if p:
+            ghost["device"] = p["device"]  # sessione aperta ma senza brano: il dispositivo è quello vero
+        elif old.get("device"):
+            ghost["device"], ghost["last_device_name"] = None, old["device"]["name"]
+        return ghost
+
+    def save_last_player(self, p):
+        """Salva l'ultimo brano (per mostrarlo anche dopo un riavvio) quando cambia brano o stato,
+        non a ogni lettura del player."""
+        if not p or not p["track"]:
+            return
+        dev = (p.get("device") or {}).get("name") or p.get("last_device_name")
+        sig = (p["track"]["uri"], p["playing"], bool(p.get("stale")), dev)
+        if sig == getattr(self, "_last_saved_sig", None):
+            return
+        self._last_saved_sig = sig
+        self.state["last_player"] = {"track": p["track"], "context": p.get("context"),
+                                     "progress": int(self.position_of(p)), "shuffle": p["shuffle"],
+                                     "repeat": p["repeat"], "device_name": dev}
+        save_json(STATE_FILE, self.state)
+
+    def load_last_player(self):
+        lp = self.state.get("last_player")
+        if not isinstance(lp, dict) or not isinstance(lp.get("track"), dict):
+            return None
+        return {"playing": False, "stale": True, "track": lp["track"], "context": lp.get("context"),
+                "progress": lp.get("progress") or 0, "fetched": time.time(),
+                "shuffle": bool(lp.get("shuffle")), "repeat": lp.get("repeat") or "off", "device": None,
+                "last_device_name": lp.get("device_name"), "disallows": set()}
+
+    @staticmethod
+    def position_of(p):
+        pos = p["progress"] + ((time.time() - p["fetched"]) * 1000 if p["playing"] else 0)
+        dur = p["track"]["duration"] if p["track"] else 0
+        return max(0, min(pos, dur)) if dur else pos
 
     def position(self):
         p = self.player
@@ -3014,12 +3161,33 @@ class DeskPlayer(Gtk.ApplicationWindow):
             self.api._recent = (0, None)
         self.render()
 
+    SEARCH_FILTERS = (("artists", "Artisti"), ("albums", "Album"), ("tracks", "Brani"), ("playlists", "Playlist"))
+
     def page_search(self):
         entry = Gtk.SearchEntry()
         entry.set_placeholder_text("Brani, artisti, album, playlist")
         entry.set_text(self.search_text)
         entry.set_margin_start(14); entry.set_margin_end(14); entry.set_margin_top(6)
         self.content.pack_start(entry, False, False, 0)
+        # filtri come nella Libreria: un tocco mostra solo quel tipo, un altro tocco li rimostra tutti
+        chips = Gtk.Box(spacing=8)
+        chips.set_margin_start(14); chips.set_margin_top(6); chips.set_margin_bottom(2)
+        chip_btns = {}
+
+        def pick(key):
+            self.search_filter = None if self.search_filter == key else key
+            for k, b in chip_btns.items():
+                (b.get_style_context().add_class if k == self.search_filter
+                 else b.get_style_context().remove_class)("sel")
+            run_search()  # i risultati sono in cache: nessuna nuova richiesta
+        for key, text in self.SEARCH_FILTERS:
+            b = Gtk.Button(label=text); b.get_style_context().add_class("chip")
+            if key == self.search_filter:
+                b.get_style_context().add_class("sel")
+            b.connect("clicked", lambda _b, k=key: pick(k))
+            chips.pack_start(b, False, False, 0)
+            chip_btns[key] = b
+        self.content.pack_start(chips, False, False, 0)
         results = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.content.pack_start(results, True, True, 0)
 
@@ -3034,17 +3202,46 @@ class DeskPlayer(Gtk.ApplicationWindow):
 
             def build(container, r):
                 lb = self.scrolled_list(container)
-                if r["tracks"]:
-                    self.add_header(lb, "Brani")
-                    self.add_tracks(lb, r["tracks"], lambda i: self.play_track(r["tracks"][i]))
-                for key, title in (("artists", "Artisti"), ("albums", "Album"), ("playlists", "Playlist")):
-                    if r[key]:
-                        self.add_header(lb, title); self.add_colls(lb, r[key])
-                if not any(r.values()):
+                f = self.search_filter
+                shown = False
+                for key, title in (("tracks", "Brani"), ("artists", "Artisti"), ("albums", "Album"),
+                                   ("playlists", "Playlist")):
+                    if not r[key] or (f and key != f):
+                        continue
+                    shown = True
+                    if not f:
+                        self.add_header(lb, title)
+                    if key == "tracks":
+                        self.add_tracks(lb, r["tracks"], lambda i: self.play_track(r["tracks"][i]))
+                    else:
+                        self.add_colls(lb, r[key])
+                if not shown:
                     self.empty(lb, "Nessun risultato")
             self.token += 1
+            print(f"ricerca: {q}", flush=True)
             self.load(results, "search:" + q, self.with_saved(lambda: self.api.search(q), lambda r: r["tracks"]), build)
-        entry.connect("search-changed", run_search)  # GTK aspetta già ~150 ms dopo la digitazione
+        # si cerca 0,7 s dopo l'ultima lettera (o subito con Invio): non una richiesta per ogni lettera
+        pending = {"id": None}
+
+        def fire():
+            pending["id"] = None
+            if results.get_parent() is not None:  # pagina ancora aperta
+                run_search()
+            return False
+
+        def later(*_):
+            if pending["id"]:
+                GLib.source_remove(pending["id"])
+            pending["id"] = GLib.timeout_add(700, fire)
+
+        def now(*_):
+            if pending["id"]:
+                GLib.source_remove(pending["id"])
+                pending["id"] = None
+            if entry.get_text().strip() != self.search_text:
+                run_search()
+        entry.connect("search-changed", later)
+        entry.connect("activate", now)
         # niente focus automatico: la tastiera si apre solo toccando il campo di testo
         if self.search_text:
             GLib.idle_add(lambda: run_search() and False)
@@ -3095,7 +3292,7 @@ class DeskPlayer(Gtk.ApplicationWindow):
     def page_liked(self):
         self.back_header("Brani che ti piacciono", tools=[self.filter_button()])
         if self.liked_state is None:
-            self.liked_state = {"items": [], "total": None, "loading": False}
+            self.liked_state = {"items": [], "total": None, "offset": 0, "loading": False}
         st = self.liked_state
         holder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True)
         self.content.pack_start(holder, True, True, 0)
@@ -3110,7 +3307,7 @@ class DeskPlayer(Gtk.ApplicationWindow):
             if not tracks:
                 self.empty(view, "Niente qui")
             self.add_tracks(view, tracks, lambda i: self.play_track(tracks[i], liked=True))
-            more = st["total"] is not None and len(st["items"]) < st["total"]
+            more = st["total"] is not None and st["offset"] < st["total"]
             if more:
                 view.empty(f"{len(st['items'])} di {st['total']} · scorri per caricarne altri")
             view.sw.connect("edge-reached", lambda _sw, pos: pos == Gtk.PositionType.BOTTOM and load_more(view))
@@ -3121,14 +3318,14 @@ class DeskPlayer(Gtk.ApplicationWindow):
                 GLib.timeout_add(60, lambda: adj.set_value(scroll_to) and False)
 
         def load_more(view):
-            if st["loading"] or st["total"] is None or len(st["items"]) >= st["total"]:
+            if st["loading"] or st["total"] is None or st["offset"] >= st["total"]:
                 return
             st["loading"] = True
             pos = view.sw.get_vadjustment().get_value()
 
             def done(res):
                 st["loading"] = False
-                st["items"] += res[0]; st["total"] = res[1]
+                st["items"] += res[0]; st["total"] = res[1]; st["offset"] += res[2]
                 self.saved.update((t["uri"], True) for t in res[0])
                 print(f"preferiti caricati: {len(st['items'])} di {st['total']}", flush=True)
                 if token == self.token:
@@ -3138,24 +3335,24 @@ class DeskPlayer(Gtk.ApplicationWindow):
             def fail(e):
                 st["loading"] = False
                 return self.on_error(e)
-            self.bg(lambda: self.api.liked_page(len(st["items"]), 50), done, fail)
+            self.bg(lambda: self.api.liked_page(st["offset"], 50), done, fail)
 
         if st["items"]:
             build_list()
             return
 
         def first():
-            a, total = self.api.liked_page(0, 50)
-            b, total = self.api.liked_page(50, 50) if total > 50 else ([], total)
+            a, total, na = self.api.liked_page(0, 50)
+            b, total, nb = self.api.liked_page(na, 50) if total > na else ([], total, 0)
             if self.sort_mode == "recent":
                 try:
                     self.api.recent_map()
                 except Exception:
                     pass
-            return a + b, total
+            return a + b, total, na + nb
 
         def built(_container, res):
-            st["items"], st["total"] = res
+            st["items"], st["total"], st["offset"] = res
             self.saved.update((t["uri"], True) for t in res[0])
             build_list()
         self.load(holder, None, first, built)
@@ -3249,6 +3446,11 @@ class App(Gtk.Application):
             entries = [w for w in self.win.content.get_children()[0:1] if isinstance(w, Gtk.Entry)]
             if entries:
                 entries[0].grab_focus()
+        elif name.startswith("type:"):
+            # type:<testo> scrive nella barra di ricerca una lettera ogni 200 ms (per i test)
+            entries = [w for w in self.win.content.get_children()[0:1] if isinstance(w, Gtk.Entry)]
+            for i, ch in enumerate(name[5:] if entries else ""):
+                GLib.timeout_add(200 * (i + 1), lambda ch=ch: entries[0].set_text(entries[0].get_text() + ch) and False)
         elif name == "liked-more":
             getattr(self.win, "_liked_more", lambda: None)()
         elif name == "sort-dialog":
