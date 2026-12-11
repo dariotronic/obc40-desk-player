@@ -2,6 +2,11 @@
 
 All notable changes to obc40-desk-player. Versions follow [semantic versioning](https://semver.org/).
 
+## 0.1.3
+
+- **Search** always shows one kind of result at a time and starts on **Artisti**. Tap Album, Brani or Playlist to switch.
+- The default accent colour is white: the app stays black and white until a cover is shown, from the track playing or from your last play.
+
 ## 0.1.2
 
 - The last track stays on screen. After a while without music, Spotify closes the session and Desk Player used to show "Niente in riproduzione". Now it keeps showing the last track and the last device, also after a restart, and ▶ resumes it. Previous, next, shuffle, repeat and seeking come back when playback starts again.

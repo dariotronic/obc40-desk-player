@@ -970,7 +970,7 @@ l'app deve avere come Redirect URI:<br><code>{REDIRECT_URI}</code></p>
 # ======================================================================
 
 CSS = b"""
-@define-color accent #ffb547;
+@define-color accent #ffffff;
 window.dp { background-color: #101114; }
 .panel { background-color: #17191e; }
 .title { font-size: 19px; font-weight: bold; color: #ffffff; }
@@ -1126,7 +1126,7 @@ def download_pixbuf(url):
 
 # ---------------- colore di accento dalla copertina ----------------
 
-ACCENT_DEFAULT = (0xff, 0xb5, 0x47)
+ACCENT_DEFAULT = (0xff, 0xff, 0xff)   # bianco: l'app resta in bianco e nero finché non c'è una copertina
 ACCENT_BG = (0x10, 0x11, 0x14)   # sfondo dell'app e colore del testo sui pulsanti accesi
 ACCENT_MIN_CONTRAST = 4.5        # rispetto ad ACCENT_BG (soglia WCAG AA): leggibile in entrambi i sensi
 
@@ -1839,7 +1839,7 @@ class DeskPlayer(Gtk.ApplicationWindow):
         self.stack = [("library",)]
         self.lib_tab = "recent"  # all'avvio si vedono gli ascolti recenti
         self.search_text = ""
-        self.search_filter = None  # None: tutti i risultati; altrimenti una chiave di SEARCH_FILTERS
+        self.search_filter = "artists"  # tipo di risultati mostrato, una chiave di SEARCH_FILTERS
         self.cache = {}
         self.token = 0
         self.track_labels = []
@@ -3169,13 +3169,15 @@ class DeskPlayer(Gtk.ApplicationWindow):
         entry.set_text(self.search_text)
         entry.set_margin_start(14); entry.set_margin_end(14); entry.set_margin_top(6)
         self.content.pack_start(entry, False, False, 0)
-        # filtri come nella Libreria: un tocco mostra solo quel tipo, un altro tocco li rimostra tutti
+        # filtri come le schede della Libreria: se ne vede sempre un tipo solo (all'inizio gli artisti)
         chips = Gtk.Box(spacing=8)
         chips.set_margin_start(14); chips.set_margin_top(6); chips.set_margin_bottom(2)
         chip_btns = {}
 
         def pick(key):
-            self.search_filter = None if self.search_filter == key else key
+            if key == self.search_filter:
+                return
+            self.search_filter = key
             for k, b in chip_btns.items():
                 (b.get_style_context().add_class if k == self.search_filter
                  else b.get_style_context().remove_class)("sel")
@@ -3203,20 +3205,12 @@ class DeskPlayer(Gtk.ApplicationWindow):
             def build(container, r):
                 lb = self.scrolled_list(container)
                 f = self.search_filter
-                shown = False
-                for key, title in (("tracks", "Brani"), ("artists", "Artisti"), ("albums", "Album"),
-                                   ("playlists", "Playlist")):
-                    if not r[key] or (f and key != f):
-                        continue
-                    shown = True
-                    if not f:
-                        self.add_header(lb, title)
-                    if key == "tracks":
-                        self.add_tracks(lb, r["tracks"], lambda i: self.play_track(r["tracks"][i]))
-                    else:
-                        self.add_colls(lb, r[key])
-                if not shown:
+                if not r[f]:
                     self.empty(lb, "Nessun risultato")
+                elif f == "tracks":
+                    self.add_tracks(lb, r["tracks"], lambda i: self.play_track(r["tracks"][i]))
+                else:
+                    self.add_colls(lb, r[f])
             self.token += 1
             print(f"ricerca: {q}", flush=True)
             self.load(results, "search:" + q, self.with_saved(lambda: self.api.search(q), lambda r: r["tracks"]), build)
