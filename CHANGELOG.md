@@ -2,6 +2,13 @@
 
 All notable changes to obc40-desk-player. Versions follow [semantic versioning](https://semver.org/).
 
+## 0.1.4
+
+- After Spotify closes the session, the last track shown is the most recent one:
+  - If you listened to something while Desk Player was closed or minimised, the app shows the last track from Spotify's history instead of the one it saw last.
+  - Spotify does not say where that track was paused, so the bar shows no elapsed time instead of a wrong 0:00. ▶ still resumes from the right point.
+  - Spotify adds a track to its history only after about 30 seconds: a track stopped earlier is not there yet.
+
 ## 0.1.3
 
 - **Search** always shows one kind of result at a time and starts on **Artisti**. Tap Album, Brani or Playlist to switch.

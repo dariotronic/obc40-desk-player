@@ -1715,8 +1715,9 @@ class NowPlayingView:
             inner.pack_start(drow, False, False, 0)
 
     def set_position(self, pos, dur):
-        self.progress.set_value(pos / dur if dur else 0)
-        self.l_pos.set_text(fmt(pos))
+        """pos None: posizione sconosciuta (brano dalla cronologia), niente tempo trascorso."""
+        self.progress.set_value(pos / dur if pos is not None and dur else 0)
+        self.l_pos.set_text("" if pos is None else fmt(pos))
 
     def update(self, p, liked, track_changed, pending_vol):
         t = p["track"] if p else None
@@ -2066,19 +2067,15 @@ class DeskPlayer(Gtk.ApplicationWindow):
 
         def fetch():
             p = self.api.player()
-            if not p and not self.player and not self.last_from_history:
-                # sessione Spotify chiusa e nessun ultimo brano salvato (primo avvio): si prende
-                # l'ultimo ascolto, una volta sola per sessione
+            if p and p["track"]:
+                p["at"] = time.time()  # ultimo istante in cui il player era leggibile
+                self.last_from_history = False
+            elif not p and not self.last_from_history:
+                # sessione Spotify chiusa: se la cronologia ha un ascolto più recente dell'ultimo
+                # stato visto (musica ascoltata ad app chiusa o ridotta a icona), si mostra quello.
+                # Una sola lettura per ogni chiusura della sessione.
                 self.last_from_history = True
-                try:
-                    x = (self.api.recent_items() or [None])[0] or {}
-                    t = parse_track(x.get("track"))
-                    if t:
-                        p = {"playing": False, "stale": True, "track": t, "progress": 0, "fetched": time.time(),
-                             "context": (x.get("context") or {}).get("uri"), "shuffle": False, "repeat": "off",
-                             "device": None, "disallows": set()}
-                except ApiError:
-                    pass
+                p = self.last_play_from_history()
             uri = p["track"]["uri"] if p and p["track"] else None
             liked = None
             # lo stato del cuore si rilegge a ogni cambio di brano (può cambiare da un altro dispositivo)
@@ -2152,6 +2149,21 @@ class DeskPlayer(Gtk.ApplicationWindow):
             ghost["device"], ghost["last_device_name"] = None, old["device"]["name"]
         return ghost
 
+    def last_play_from_history(self):
+        """L'ultimo ascolto della cronologia Spotify, come brano fermo, se è più recente dell'ultimo
+        stato che l'app ha visto; altrimenti None. La cronologia non ha la posizione nel brano
+        ("pos_unknown") e registra un brano solo dopo circa 30 secondi di ascolto."""
+        try:
+            x = (self.api.recent_items(max_age=0) or [None])[0] or {}
+        except ApiError:
+            return None
+        t, ts = parse_track(x.get("track")), parse_iso(x.get("played_at") or "")
+        if not t or not ts or ts <= ((self.player or {}).get("at") or 0):
+            return None
+        return {"playing": False, "stale": True, "pos_unknown": True, "track": t, "progress": 0,
+                "fetched": time.time(), "at": ts, "context": (x.get("context") or {}).get("uri"),
+                "shuffle": False, "repeat": "off", "device": None, "disallows": set()}
+
     def save_last_player(self, p):
         """Salva l'ultimo brano (per mostrarlo anche dopo un riavvio) quando cambia brano o stato,
         non a ogni lettura del player."""
@@ -2162,9 +2174,10 @@ class DeskPlayer(Gtk.ApplicationWindow):
         if sig == getattr(self, "_last_saved_sig", None):
             return
         self._last_saved_sig = sig
-        self.state["last_player"] = {"track": p["track"], "context": p.get("context"),
-                                     "progress": int(self.position_of(p)), "shuffle": p["shuffle"],
-                                     "repeat": p["repeat"], "device_name": dev}
+        self.state["last_player"] = {
+            "track": p["track"], "context": p.get("context"), "at": p.get("at") or 0,
+            "progress": None if p.get("pos_unknown") else int(self.position_of(p)),
+            "shuffle": p["shuffle"], "repeat": p["repeat"], "device_name": dev}
         save_json(STATE_FILE, self.state)
 
     def load_last_player(self):
@@ -2172,7 +2185,8 @@ class DeskPlayer(Gtk.ApplicationWindow):
         if not isinstance(lp, dict) or not isinstance(lp.get("track"), dict):
             return None
         return {"playing": False, "stale": True, "track": lp["track"], "context": lp.get("context"),
-                "progress": lp.get("progress") or 0, "fetched": time.time(),
+                "progress": lp.get("progress") or 0, "pos_unknown": lp.get("progress") is None,
+                "fetched": time.time(), "at": lp.get("at") or 0,
                 "shuffle": bool(lp.get("shuffle")), "repeat": lp.get("repeat") or "off", "device": None,
                 "last_device_name": lp.get("device_name"), "disallows": set()}
 
@@ -2193,7 +2207,7 @@ class DeskPlayer(Gtk.ApplicationWindow):
     def tick(self):
         p = self.player
         if p and p["track"] and self.pending_seek is None:
-            pos = self.position()
+            pos = None if p.get("pos_unknown") else self.position()
             for np in self.panels:
                 np.set_position(pos, p["track"]["duration"])
         return True
